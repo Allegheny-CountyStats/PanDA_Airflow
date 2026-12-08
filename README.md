@@ -1,6 +1,6 @@
 # PanDAirflow
 
-Python package used by Allegheny County's Performance and Data Analytics division (PanDA) for Airflow operations. It replaces `CountyStatAirflow`: switch `from CountyStatAirflow.<module> import ...` to `from PanDAirflow.<module> import ...`, after checking the signatures below.
+Python package used by the Data and Engineering division of Allegheny County's Department of Information Technology (DIT) for Airflow operations. It replaces `CountyStatAirflow`: switch `from CountyStatAirflow.<module> import ...` to `from PanDAirflow.<module> import ...`, after checking the signatures below.
 
 | Module | Import | Purpose |
 |---|---|---|
@@ -9,6 +9,8 @@ Python package used by Allegheny County's Performance and Data Analytics divisio
 | `slack_alert` | `from PanDAirflow.slack_alert import task_fail_slack_alert` | Slack message when a task fails |
 | `slack_hitl` | `from PanDAirflow.slack_hitl import SlackHITLNotifier` | Slack message when a HITL task is waiting for review |
 | `teams_alert` | `from PanDAirflow.teams_alert import TeamsHITLNotifier` | Teams message when a HITL task is waiting for review |
+| `teams_alert` | `from PanDAirflow.teams_alert import task_fail_teams_alert, TeamsTaskNotifier` | Teams message when a task fails (or succeeds/retries) |
+| `teams_alert` | `from PanDAirflow.teams_alert import send_teams_message, TeamsMessageNotifier` | Teams message with your own text, images and links |
 | `hitl_links` | `from PanDAirflow.hitl_links import review_link` | Link to a HITL task's Required Actions page (works for mapped tasks) |
 | `validates` | `from PanDAirflow.validates import validate_task, data_validation` | Docker task(s) that check warehouse tables against a column schema |
 | `file_checkit` | `from PanDAirflow.file_checkit import check_moveit` | Sensor that waits for a file to land in MOVEit |
@@ -117,7 +119,63 @@ HITLBranchOperator(..., notifiers=[TeamsHITLNotifier(variable_name='ACHD_teams_w
                                                      title='Approval needed')])
 ```
 
-Posts only when `DEV_POWER_SWITCH` is `TRUE` on that server (same rule as `dev_test`); if a run logs "skipping Teams notification", that's why. A failed post is logged as a warning with its cause, never the URL, and does not fail the task.
+Posts only when `DEV_POWER_SWITCH` is `TRUE` on that server (same rule as `dev_test`); if a run logs "skipping Teams notification", that's why. Pass `prod_only=False` to post from dev too, e.g. to a personal-chat Variable while testing. A failed post is logged as a warning with its cause, never the URL, and does not fail the task.
+
+## Teams Task Alert
+
+`TeamsTaskNotifier` (`teams_alert.py`) is the Teams counterpart of `task_fail_slack_alert`. It posts the task, DAG, run ID, execution time (`data_interval_start`), start/end time, duration, try number and, on failure, the exception type (not its message, which can hold data values), with a **View log** button. Webhook targets are set up as in [Adding a new chat or channel target](#adding-a-new-chat-or-channel-target).
+
+* `variable_name`: the Variable holding the Teams webhook URL.
+* `status` (default `'failed'`): `'failed'`, `'succeeded'` or `'retry'`. Sets the heading and its color; use it with the matching callback.
+* `title` (templated, optional): heading in place of the status heading.
+* `prod_only` (default `True`): skip unless `DEV_POWER_SWITCH` is `TRUE`. Set `False` to post from dev too.
+
+`task_fail_teams_alert(variable_name, prod_only=True)` returns a failure notifier for `default_args`:
+
+```python
+from PanDAirflow.teams_alert import task_fail_teams_alert, TeamsTaskNotifier
+
+default_args = {'on_failure_callback': task_fail_teams_alert('ACHD_teams_webhook_secret')}
+
+load = PythonOperator(..., on_success_callback=TeamsTaskNotifier('ACHD_teams_webhook_secret', status='succeeded'))
+```
+
+Posts only when `DEV_POWER_SWITCH` is `TRUE`, unless `prod_only=False`. A failed post is logged as a warning and does not fail the callback.
+
+## Teams Message
+
+`send_teams_message(variable_name, title, text='', images=None, links=None, facts=None, prod_only=True)` posts a message you define:
+
+* `text`: message text. Teams renders a subset of Markdown (bold, italics, lists, links).
+* `images`: file paths or `(file name, bytes)` pairs (`.png`, `.jpg`/`.jpeg`, `.gif`), embedded in the message.
+* `links`: `(label, url)` pairs, shown as buttons.
+* `facts`: dict shown as a two-column list.
+* `prod_only` (default `True`): skip unless `DEV_POWER_SWITCH` is `TRUE`. Set `False` to test from dev.
+
+Teams webhooks can't carry file attachments. Put files such as CSV, Excel or PDF on SharePoint or OneDrive and pass a link. Images are sent inside the message, and Teams rejects messages over about 28 KB, so keep them small (a compressed chart PNG). A larger message raises `ValueError` before anything is sent.
+
+It returns `True` when posted and `False` when skipped on dev. When the post fails it raises `TeamsPostError`, whose message holds the error type, HTTP status and cause but never the webhook URL, so the task fails visibly.
+
+```python
+from PanDAirflow.teams_alert import send_teams_message
+
+@task
+def notify_report(chart_path):
+    send_teams_message('ACHD_teams_webhook_secret', 'Monthly report ready',
+                       text='The **November** extract loaded 1,204 rows.',
+                       images=[chart_path],
+                       links=[('Open report', 'https://alleghenycounty.sharepoint.com/...')],
+                       facts={'Table': 'Master.Example_Table'})
+```
+
+`TeamsMessageNotifier` takes the same arguments (`title`, `text`, `images`, `links` and `facts` are templated) for use as a callback or in `notifiers=[...]`. Unlike the function, a failed post only logs a warning.
+
+```python
+from PanDAirflow.teams_alert import TeamsMessageNotifier
+
+DAG(..., on_success_callback=TeamsMessageNotifier('ACHD_teams_webhook_secret', 'Nightly load done',
+                                                  text='Run {{ run_id }} finished.'))
+```
 
 ## HITL Review Links
 
