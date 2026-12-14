@@ -104,8 +104,25 @@ Each target is a Teams Workflows webhook URL stored in an Airflow Variable. Vari
    ```
 3. **Test the webhook from the server.** This reads the URL from the Variable, never prints it, and posts a test card using the system CA bundle, which is needed behind the county TLS inspection. `202` means the card was delivered:
    ```console
-   airflow variables get ACHD_teams_webhook_secret | "$(dirname "$(which airflow)")/python" -c "import sys, requests; r = requests.post(sys.stdin.read().strip(), json={'type': 'message', 'attachments': [{'contentType': 'application/vnd.microsoft.card.adaptive', 'content': {'type': 'AdaptiveCard', 'version': '1.4', 'body': [{'type': 'TextBlock', 'text': 'Airflow webhook test'}]}}]}, timeout=30, verify='/etc/ssl/certs/ca-certificates.crt'); print(r.status_code)"
+   airflow variables get ACHD_teams_webhook_secret 2>/dev/null | tail -n 1 | \
+   "$(dirname "$(which airflow)")/python" -c "
+   import sys, requests
+   url = sys.stdin.read().strip()
+   if not url.startswith('https://'):
+       sys.exit('Variable value is not an https URL (value not shown)')
+   card = {'type': 'message', 'attachments': [{'contentType': 'application/vnd.microsoft.card.adaptive',
+           'content': {'type': 'AdaptiveCard', 'version': '1.4',
+                       'body': [{'type': 'TextBlock', 'text': 'Airflow webhook test'}]}}]}
+   try:
+       r = requests.post(url, json=card, timeout=30, verify='/etc/ssl/certs/ca-certificates.crt')
+       print(r.status_code)
+   except requests.RequestException as e:
+       sys.exit(f'{type(e).__name__} (URL not shown)')
+   "
    ```
+   * `airflow variables get` also prints its log lines to stdout, so `tail -n 1` keeps only the value. Without it, `requests` fails with `InvalidSchema` and the error message includes the URL.
+   * On failure it prints only the exception type, such as `ConnectTimeout` or `SSLError`.
+   * If the URL is ever printed, treat it as exposed: regenerate it in the flow and update the Variable.
 4. **Use the Variable name** in the DAG (below). Different DAGs or tables can use different Variables to reach different targets.
 
 Server requirements:
